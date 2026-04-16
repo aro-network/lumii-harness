@@ -39,29 +39,34 @@ than the real agent page and will give false positives.
 curl -s http://124.221.48.52:3002/api/health | head -5
 ```
 
-**Use the JWT cookie method to authenticate:**
+**Use the JWT cookie method to authenticate.**
+
+**CRITICAL: Always use `$B chain` instead of separate `$B` commands.**
+The browse daemon dies 0-15s after each CLI process exits (parent-PID watchdog).
+Separate `$B` calls lose all state (cookies, page, refs). See gstack/gstack#778.
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 B=~/.claude/skills/gstack/browse/dist/browse
 JWT=$(cat ~/lumii-dashboard/.browse-session-jwt)
 
-# Cookie injection: goto base → set cookie → goto target
-$B goto "http://124.221.48.52:3002/"
-$B cookie "session=$JWT"
-$B goto "http://124.221.48.52:3002/agent/agent-seed?tab=files"
-$B wait "text=智能体" --timeout 8000 2>/dev/null; true
-$B screenshot /tmp/eval-desktop.png
+# Cookie injection + navigate + screenshot (ALL in one chain)
+$B chain "goto http://124.221.48.52:3002/login | cookie session=$JWT | goto http://124.221.48.52:3002/agent/agent-seed?tab=files | wait text=智能体 | screenshot --viewport /tmp/eval-desktop.png"
 ```
 
-If the browse daemon restarts (`[browse] Starting server...` in output), re-inject
-the cookie with the same 3-line setup.
-
-For responsive testing:
+For responsive testing (one chain per viewport):
 ```bash
-$B viewport 375x812 && $B screenshot /tmp/eval-mobile.png
-$B viewport 768x1024 && $B screenshot /tmp/eval-tablet.png
-$B viewport 1280x720 && $B screenshot /tmp/eval-desktop.png
+$B chain "goto http://124.221.48.52:3002/login | cookie session=$JWT | goto http://124.221.48.52:3002/agent/agent-seed?tab=files | wait text=智能体 | viewport 375x812 | screenshot --viewport /tmp/eval-mobile.png"
+$B chain "goto http://124.221.48.52:3002/login | cookie session=$JWT | goto http://124.221.48.52:3002/agent/agent-seed?tab=files | wait text=智能体 | viewport 768x1024 | screenshot --viewport /tmp/eval-tablet.png"
+$B chain "goto http://124.221.48.52:3002/login | cookie session=$JWT | goto http://124.221.48.52:3002/agent/agent-seed?tab=files | wait text=智能体 | viewport 1280x720 | screenshot --viewport /tmp/eval-desktop.png"
+```
+
+For interactive testing (click, fill, etc.):
+```bash
+# Step 1: navigate + snapshot (read output to decide what to click)
+$B chain "goto http://124.221.48.52:3002/login | cookie session=$JWT | goto <target-url> | snapshot"
+# Step 2: act on what you saw
+$B chain 'click "@e5" | screenshot /tmp/result.png'
 ```
 
 ### STEP 3: VERIFY EACH RECENTLY-PASSED FEATURE
