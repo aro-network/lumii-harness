@@ -9,64 +9,103 @@ translate them into executable verification steps based on the actual codebase.
 
 ### CONFIRMED REQUIREMENTS (DO NOT MODIFY)
 
-**1. Multi-line text input**
-- textarea replaces input
-- Shift+Enter for newline, Enter to send
-- IME Chinese input protection (confirming character must not trigger send)
-- Auto-resize height, max 200px
+**Task: Files Tab Rebuild — GitHub Style + Google Drive Functions (TODO-059 + TODO-078)**
 
-**2. Rich text rendering**
-- Markdown: headings, lists, tables, bold, italic, links, blockquotes, strikethrough
-- Code blocks: syntax highlighting (15 languages) + language label + copy button
-- Inline code styling
-- Mermaid diagrams (Claude Code frequently outputs these)
+Replace the current `files-tab.tsx` (602 lines, single component) with a clean component
+architecture. Visual style = GitHub repo file browser. Functional model = Google Drive
+(upload, download, edit, drag-and-drop).
 
-**3. Input convenience**
-- Emoji picker
-- File drag-and-drop upload + button upload (50MB limit)
-- Send button shows spinner while sending
+**1. Component architecture**
+- Replace existing `AgentFilesView` with new components: FilesTab, FileBreadcrumb, FileToolbar, FileList, FileRow, FilePreview, FileEditor (deferred), FileUploadZone
+- Keep the "本地开发" (LocalConnectionView) sub-tab as-is — do not touch it
+- Extract highlight.js registrations from `TextMessage.tsx` into a shared module `packages/ui/src/lib/hljs.ts` — both chat and files import from it
 
-**4. Chat history management and search**
-- Multi-session sidebar (create/switch/delete)
-- Full-text search (FTS5)
-- Correct history loads on session switch
-- Keyboard shortcuts (optional)
+**2. Directory browsing (GitHub style)**
+- File list as table: icon + name + size + modified date + git status badge
+- Directories sorted before files
+- Click directory → navigate into it
+- Loading state: skeleton rows while `files.list` RPC is in flight
+- Empty directory: show "此目录为空" message with upload prompt
+- Error state: show error message + retry button
 
-**5. Multimedia interaction**
-- File upload to agent workspace (via existing /api/agents/[id]/files/upload API)
-- File display in messages (icon + filename + size)
-- File download on click
-- Image upload with auto-detection
-- Image thumbnail preview in messages
-- Image click to enlarge (lightbox)
-- Emoji displays correctly in messages
+**3. Breadcrumb navigation**
+- Full path as clickable breadcrumb segments (e.g. workspace / src / components)
+- Click any segment → navigate to that directory
+- Root shows workspace name
 
-**6. Claude Code interactive cards**
-- Activity progress card (tool call timeline: tool_use/thinking/tool_result/error)
-- Streaming output (real-time progressive display)
-- AskUserQuestion card (with clickable buttons)
-- Card interaction routes back to Claude Code (card_action)
-- Typing indicator
+**4. File preview (split-pane on desktop, full-screen on mobile)**
+- Desktop (≥768px): click file → preview appears on the right (list stays visible, ~60/40 split)
+- Mobile (<768px): click file → full-screen preview with back button
+- Code files (.ts, .tsx, .js, .py, .go, .rs, .java, .c, .cpp, .h, .css, .html, .json, .yaml, .yml, .toml, .sh, .bash): syntax highlighting via highlight.js. Use file extension to determine language (no auto-detect).
+- Text files (.md, .txt, .csv, .log, .env, .conf, .cfg): plain text, monospace
+- Image files (.png, .jpg, .jpeg, .gif, .svg, .webp): `<img>` preview
+- Binary/other: file info + download button, no preview
+- File > 500KB: show "文件过大，无法预览" + download button
+- Download button on every preview
+
+**5. File upload**
+- Drag-and-drop: drag file onto page → overlay appears → drop → upload
+- Button upload: click "上传" → file picker
+- Single file max 10MB (base64 over WS constraint)
+- Max 3 concurrent uploads
+- Same-name file: overwrite confirmation dialog
+- Upload progress indicator
+- Error toast on failure
+
+**6. Search / filter**
+- Search box in toolbar
+- Filters current directory filenames only (not cross-directory grep)
+- Real-time filter as user types
+
+**7. File editing (DEFERRED — graceful degradation)**
+- FileEditor component exists but is hidden when `files.write` RPC is unavailable
+- When RPC becomes available: textarea editor with Save/Cancel, unsaved changes warning
+- Files > 200KB: edit button disabled with tooltip
+- This feature ships hidden — do NOT block other features on it
 
 **Cross-cutting requirements (EVERY feature must pass these):**
 - Responsive: works at 375px (mobile), 768px (tablet), 1280px (desktop)
 - No horizontal overflow at any viewport
-- All buttons/inputs in chat area vertically bottom-aligned
-- Glass morphism design consistent with DESIGN.md
+- Design system tokens: use `--font-body`, `--font-small`, `--text`, `--accent`, etc. from tokens.css. No hardcoded colors or font sizes.
+- Glass morphism styling consistent with DESIGN.md
+- All existing tests must continue passing (`npx vitest run`)
+- New component tests for: file type detection, breadcrumb parsing, search filter, size limits
 
 ### STEP 1: Read the Design Document and Code
 
 ```bash
+cd ~/lumii-dashboard && pwd
+
+# Design document (full spec with ASCII diagrams, error handling table, API contracts)
 cat design_doc.md
-cat ~/lumii-dashboard/CLAUDE.md | head -80
-cat ~/lumii-dashboard/DESIGN.md | head -100
-ls ~/lumii-dashboard/src/components/chat/
-ls ~/lumii-dashboard/src/hooks/
-cat ~/lumii-dashboard/src/hooks/useAgentChat.ts | head -50
-cat ~/lumii-dashboard/src/components/chat/TextMessage.tsx | head -50
-cat ~/lumii-dashboard/src/components/chat/ChatInput.tsx | head -50
-cat ~/lumii-dashboard/src/app/agent/\[id\]/page.tsx | head -50
-cat ~/lumii-dashboard/package.json | grep -A 30 '"dependencies"'
+
+# Project conventions
+cat CLAUDE.md | head -80
+cat DESIGN.md | head -100
+
+# Existing files tab (being replaced)
+wc -l packages/ui/src/components/files-tab.tsx
+cat packages/ui/src/components/files-tab.tsx | head -100
+
+# Existing highlight.js setup (to extract into shared module)
+cat packages/ui/src/components/chat/TextMessage.tsx | head -60
+
+# API routes (not being replaced, just consumed)
+cat src/app/api/agents/\[id\]/files/route.ts
+cat src/app/api/agents/\[id\]/files/upload/route.ts
+
+# Agent page (where FilesTab is rendered)
+grep -n "FilesTab\|files-tab\|tab.*files" src/app/agent/\[id\]/page.tsx
+
+# Package dependencies
+cat package.json | grep -A 5 "highlight"
+
+# Existing test patterns
+ls test/
+cat test/files-api.test.ts | head -30
+
+# Design tokens
+cat packages/ui/src/styles/tokens.css
 ```
 
 ### STEP 2: Create feature_list.json
@@ -78,53 +117,75 @@ Based on the requirements above AND the actual code you just read, create
 ```json
 [
   {
-    "id": "P1-001",
+    "id": "F1-001",
     "phase": 1,
     "category": "functional",
-    "description": "Markdown bold/italic renders correctly in agent messages",
+    "description": "Shared hljs module extracted from TextMessage.tsx",
     "steps": [
-      "Insert a test message with **bold** and *italic* into chat_messages: sqlite3 ~/.lumii-dashboard/lumii.db \"INSERT INTO chat_messages ...\"",
-      "Navigate to http://124.221.48.52:3002/agent/agent-hui-1",
-      "Verify bold text renders with font-weight: 600",
-      "Verify italic text renders with font-style: italic",
-      "Viewport 375px: take screenshot, verify no horizontal overflow, verify layout correct",
-      "Viewport 768px: take screenshot, verify no horizontal overflow, verify layout correct",
-      "Viewport 1280px: take screenshot, verify no horizontal overflow, verify layout correct",
-      "Verify all buttons and inputs in chat area are vertically bottom-aligned",
-      "Verify glass morphism styling matches DESIGN.md (backgrounds, borders, blur)"
+      "Check file exists: ls packages/ui/src/lib/hljs.ts",
+      "Verify TextMessage.tsx imports from shared module: grep 'from.*lib/hljs' packages/ui/src/components/chat/TextMessage.tsx",
+      "Verify at least 15 languages registered: grep 'registerLanguage' packages/ui/src/lib/hljs.ts | wc -l",
+      "Build passes: npm run build",
+      "Tests pass: npx vitest run"
     ],
-    "passes": false,
-    "reference": "Requirement 2 — Rich text rendering"
+    "code_complete": false,
+    "eval_pass": false,
+    "reference": "Requirement 1 — Component architecture"
   }
 ]
 ```
 
 **Rules:**
-- Group by Phase (P1=rendering+input, P2=streaming+cards, P3=sessions+search, P4=multimedia+emoji)
+- Group by Phase:
+  - P1: Infrastructure (shared hljs, component skeleton, breadcrumb)
+  - P2: File list + directory browsing
+  - P3: File preview (syntax highlight, images, binary)
+  - P4: Upload (drag-drop, button, progress, error)
+  - P5: Search/filter + responsive polish
 - Steps must be CONCRETE — include actual commands, URLs, selectors where possible
-- Reference the actual file paths you read in Step 1
-- EVERY feature's steps MUST end with the 5 cross-cutting checks (3 viewports + alignment + styling)
-- ALL features start with `"passes": false`
+- EVERY feature's steps MUST end with responsive checks (3 viewports) and design token verification
+- ALL features start with `"code_complete": false, "eval_pass": false`
 - Cover EVERY sub-item in the requirements above
-- Include known bugs: emoji button alignment, send button alignment, panel horizontal overflow
+
+**Browser verification setup (use in steps that need visual checks):**
+
+All visual verification MUST happen on production (http://124.221.48.52:3002), not localhost.
+Authenticate by injecting the JWT cookie — do NOT fill login forms interactively.
+
+```bash
+export PATH="$HOME/.bun/bin:$PATH"
+B=~/.claude/skills/gstack/browse/dist/browse
+JWT=$(cat ~/lumii-dashboard/.browse-session-jwt)
+
+# Cookie injection: goto base → set cookie → goto target
+$B goto "http://124.221.48.52:3002/"
+$B cookie "session=$JWT"
+$B goto "http://124.221.48.52:3002/agent/agent-seed?tab=files"
+```
+
+If the browse daemon restarts (`[browse] Starting server...` in output), re-inject
+the cookie with the same 3-line setup before any further browse commands.
 
 **CRITICAL:**
-Features can ONLY be marked as passing (change `"passes": false` to `"passes": true`).
+Features have two status fields:
+- `"code_complete"`: set by Coder after implementation + self-verification
+- `"eval_pass"`: set by Evaluator after independent verification
+
 Never remove features, never edit descriptions, never modify testing steps.
 
 ### STEP 3: Create reference_designs.md
 
 Note which open-source projects to reference for each feature area:
-- NextChat (87k stars): react-markdown + rehype-highlight + emoji-picker-react, same React stack
-- Hermes Agent (83k stars): React 19 + Tailwind 4 + Lucide, almost identical stack to ours
-- LibreChat (35k stars): Radix UI primitives, message layout patterns
+- Gitea/Forgejo: open-source GitHub clone, file browser UI (Go + Vue, but layout patterns transferable)
+- GitHub Primer design system: typography, spacing, layout patterns for file browsers
+- react-highlight.js patterns for syntax highlighting in React
 
 ### STEP 4: Commit
 
 ```bash
 cd ~/lumii-dashboard
 git add feature_list.json reference_designs.md claude-progress.txt
-git commit -m "harness: initializer generated feature_list.json with verified requirements"
+git commit -m "harness: initializer generated feature_list.json for Files Tab rebuild (TODO-059+078)"
 ```
 
 ### ENDING THIS SESSION

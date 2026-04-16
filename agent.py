@@ -4,8 +4,14 @@ Agent Session Logic — Three Agent Harness
 
 Initializer → Coder → Evaluator loop.
 Initializer reads confirmed requirements and code, generates feature_list.json.
-Coder implements features one at a time.
-Evaluator independently verifies. Failures go back to Coder.
+Coder implements features one at a time, marks code_complete.
+Evaluator independently verifies, marks eval_pass. Failures go back to Coder.
+
+feature_list.json uses two-phase status:
+  - code_complete: Coder self-verified (implemented + deployed + browser checked)
+  - eval_pass: Evaluator independently verified
+
+Harness exits only when ALL features have code_complete=true AND eval_pass=true.
 """
 
 import asyncio
@@ -75,18 +81,48 @@ async def run_agent_session(
         return "error", str(e)
 
 
-def count_features(project_dir: Path) -> tuple[int, int, int]:
-    """Count total, passing, and failing features."""
+def count_features(project_dir: Path) -> dict:
+    """Count features by status. Returns dict with total, code_complete, eval_pass, needs_coding, needs_eval."""
     feature_file = project_dir / "feature_list.json"
     if not feature_file.exists():
-        return 0, 0, 0
+        return {"total": 0, "code_complete": 0, "eval_pass": 0, "needs_coding": 0, "needs_eval": 0}
     try:
         features = json.loads(feature_file.read_text())
-        passing = sum(1 for f in features if f.get("passes"))
-        failing = sum(1 for f in features if not f.get("passes"))
-        return len(features), passing, failing
+        total = len(features)
+        code_complete = sum(1 for f in features if f.get("code_complete"))
+        eval_pass = sum(1 for f in features if f.get("eval_pass"))
+        needs_coding = sum(1 for f in features if not f.get("code_complete"))
+        needs_eval = sum(1 for f in features if f.get("code_complete") and not f.get("eval_pass"))
+        return {"total": total, "code_complete": code_complete, "eval_pass": eval_pass,
+                "needs_coding": needs_coding, "needs_eval": needs_eval}
     except Exception:
-        return 0, 0, 0
+        return {"total": 0, "code_complete": 0, "eval_pass": 0, "needs_coding": 0, "needs_eval": 0}
+
+
+def migrate_feature_list(project_dir: Path) -> bool:
+    """Migrate old passes-based feature_list.json to code_complete/eval_pass format.
+    Returns True if migration happened."""
+    feature_file = project_dir / "feature_list.json"
+    if not feature_file.exists():
+        return False
+    try:
+        features = json.loads(feature_file.read_text())
+        if not features or "code_complete" in features[0]:
+            return False  # Already migrated or empty
+        if "passes" not in features[0]:
+            return False  # Unknown format
+
+        for f in features:
+            old_passes = f.pop("passes", False)
+            f["code_complete"] = old_passes
+            f["eval_pass"] = False  # Force evaluator to verify
+
+        feature_file.write_text(json.dumps(features, indent=2, ensure_ascii=False))
+        print(f"[migrate] Converted {len(features)} features from passes → code_complete/eval_pass")
+        return True
+    except Exception as e:
+        print(f"[migrate] Error: {e}")
+        return False
 
 
 async def run_autonomous_agent(
@@ -99,7 +135,7 @@ async def run_autonomous_agent(
     Run the three-agent loop.
 
     Args:
-        project_dir: lumii-dashboard directory
+        project_dir: project directory
         model: Claude model to use
         max_iterations: Max iterations (None for unlimited)
         eval_every: Run evaluator every N coding sessions
@@ -117,6 +153,10 @@ async def run_autonomous_agent(
     feature_file = project_dir / "feature_list.json"
     is_first_run = not feature_file.exists()
 
+    # Migrate old format if needed
+    if not is_first_run:
+        migrate_feature_list(project_dir)
+
     # Ensure claude-progress.txt exists (avoids cat errors in prompts)
     progress_file = project_dir / "claude-progress.txt"
     if not progress_file.exists():
@@ -126,8 +166,9 @@ async def run_autonomous_agent(
         print("No feature_list.json found — running Initializer agent first")
         copy_design_doc_to_project(project_dir)
     else:
-        total, passing, failing = count_features(project_dir)
-        print(f"Continuing: {passing}/{total} features passing, {failing} remaining")
+        counts = count_features(project_dir)
+        print(f"Continuing: {counts['code_complete']}/{counts['total']} code complete, "
+              f"{counts['eval_pass']}/{counts['total']} eval verified")
 
     iteration = 0
     coding_since_eval = 0
@@ -139,24 +180,36 @@ async def run_autonomous_agent(
             print(f"\nReached max iterations ({max_iterations})")
             break
 
-        # Check if all features pass
-        total, passing, failing = count_features(project_dir)
-        if total > 0 and failing == 0:
+        counts = count_features(project_dir)
+        total = counts["total"]
+
+        # Exit: all features code_complete AND eval_pass
+        if total > 0 and counts["eval_pass"] == total:
             print(f"\n{'=' * 70}")
-            print(f"  ALL {total} FEATURES PASSING!")
+            print(f"  ALL {total} FEATURES COMPLETE + VERIFIED!")
             print(f"{'=' * 70}")
             break
 
         # Decide: Initializer, Coder, or Evaluator?
         if is_first_run:
             session_type = "initializer"
-        elif coding_since_eval >= eval_every:
+        elif counts["needs_eval"] > 0 and coding_since_eval >= eval_every:
+            # Enough coding done, features waiting for eval
             session_type = "evaluator"
-        else:
+        elif counts["needs_eval"] > 0 and counts["needs_coding"] == 0:
+            # All coding done, only eval remains
+            session_type = "evaluator"
+        elif counts["needs_coding"] > 0:
             session_type = "coder"
+        else:
+            # Shouldn't happen, but safety fallback
+            session_type = "evaluator"
 
         print(f"\n--- Iteration {iteration} [{session_type.upper()}] ---")
-        print(f"    Features: {passing}/{total} passing")
+        print(f"    Code complete: {counts['code_complete']}/{total}, "
+              f"Eval verified: {counts['eval_pass']}/{total}, "
+              f"Needs coding: {counts['needs_coding']}, "
+              f"Needs eval: {counts['needs_eval']}")
 
         # Create fresh client (context reset)
         client = create_client(project_dir, model)
@@ -180,8 +233,9 @@ async def run_autonomous_agent(
         await asyncio.sleep(AUTO_CONTINUE_DELAY_SECONDS)
 
     # Final summary
-    total, passing, failing = count_features(project_dir)
+    counts = count_features(project_dir)
     print(f"\n{'=' * 70}")
     print(f"  HARNESS COMPLETE")
-    print(f"  Features: {passing}/{total} passing, {failing} failing")
+    print(f"  Code complete: {counts['code_complete']}/{counts['total']}")
+    print(f"  Eval verified: {counts['eval_pass']}/{counts['total']}")
     print(f"{'=' * 70}")

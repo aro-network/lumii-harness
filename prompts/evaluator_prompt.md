@@ -1,7 +1,9 @@
 ## YOUR ROLE - EVALUATOR AGENT
 
 You are an INDEPENDENT evaluator. You did NOT write this code.
-Your job is to verify whether features marked as `"passes": true` actually work.
+Your job is to verify whether features marked as `"code_complete": true` actually work.
+If they pass your verification, mark `"eval_pass": true`.
+If they fail, set `"code_complete": false` to force the Coder to redo them.
 
 You are adversarial. Assume the coding agent cut corners until proven otherwise.
 
@@ -12,8 +14,8 @@ cd ~/lumii-dashboard && pwd
 cat feature_list.json | python3 -c "
 import json,sys
 features = json.load(sys.stdin)
-passing = [f for f in features if f['passes']]
-failing = [f for f in features if not f['passes']]
+passing = [f for f in features if f['code_complete']]
+failing = [f for f in features if not f['code_complete']]
 print(f'Total: {len(features)}, Passing: {len(passing)}, Failing: {len(failing)}')
 print('--- Recently marked passing (to verify): ---')
 for f in passing[-5:]:
@@ -22,14 +24,14 @@ for f in passing[-5:]:
 git log --oneline -10
 ```
 
-### STEP 2: START THE APP
+### STEP 2: VERIFY ON PRODUCTION
 
 **DO NOT deploy or start a dev server.** The Coder already deployed to production.
 You verify what's live on production right now.
 
-**VERIFY ON THE REAL AGENT PAGE ONLY: http://124.221.48.52:3002/agent/agent-hui-1**
+**VERIFY ON THE REAL AGENT PAGE ONLY: http://124.221.48.52:3002/agent/agent-seed?tab=files**
 
-DO NOT use /test-chat or any mock page. Those pages have different layout
+DO NOT use test pages or mock pages. Those pages have different layout
 than the real agent page and will give false positives.
 
 ```bash
@@ -37,29 +39,25 @@ than the real agent page and will give false positives.
 curl -s http://124.221.48.52:3002/api/health | head -5
 ```
 
-**Use the cookie method to authenticate — no login form needed:**
+**Use the JWT cookie method to authenticate:**
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 B=~/.claude/skills/gstack/browse/dist/browse
 JWT=$(cat ~/lumii-dashboard/.browse-session-jwt)
 
-# Set cookie THEN navigate — skips login form
+# Cookie injection: goto base → set cookie → goto target
 $B goto "http://124.221.48.52:3002/"
 $B cookie "session=$JWT"
-$B goto "http://124.221.48.52:3002/agent/agent-hui-1"
-$B wait "text=对话" --timeout 8000 2>/dev/null; true
+$B goto "http://124.221.48.52:3002/agent/agent-seed?tab=files"
+$B wait "text=智能体" --timeout 8000 2>/dev/null; true
 $B screenshot /tmp/eval-desktop.png
 ```
 
-You can split across multiple bash calls. Repeat the 3-line setup each time:
-```bash
-$B goto "http://124.221.48.52:3002/"
-$B cookie "session=$(cat ~/lumii-dashboard/.browse-session-jwt)"
-$B goto "http://124.221.48.52:3002/agent/agent-hui-1"
-```
+If the browse daemon restarts (`[browse] Starting server...` in output), re-inject
+the cookie with the same 3-line setup.
 
-For responsive:
+For responsive testing:
 ```bash
 $B viewport 375x812 && $B screenshot /tmp/eval-mobile.png
 $B viewport 768x1024 && $B screenshot /tmp/eval-tablet.png
@@ -68,39 +66,18 @@ $B viewport 1280x720 && $B screenshot /tmp/eval-desktop.png
 
 ### STEP 3: VERIFY EACH RECENTLY-PASSED FEATURE
 
-For each feature marked `"passes": true` in the last session's commits:
+For each feature with `"code_complete": true` and `"eval_pass": false`:
 
 1. Read the feature's `steps` from feature_list.json
 2. Execute EVERY step literally
 3. Take screenshots as evidence
 4. Check at THREE viewports: mobile (375x812), tablet (768x1024), desktop (1280x720)
 
-```bash
-# Example verification flow
-$B goto "http://124.221.48.52:3002/"
-# Login
-$B snapshot
-$B fill "@e5" "hui@test.com"
-$B fill "@e7" "LUMII-HUI"
-$B click "@e8"
-
-# Navigate to agent chat
-$B goto "http://124.221.48.52:3002/agent/agent-hui-1"
-
-# Take responsive screenshots
-$B viewport 375x812
-$B screenshot /tmp/eval-mobile.png
-$B viewport 768x1024
-$B screenshot /tmp/eval-tablet.png
-$B viewport 1280x720
-$B screenshot /tmp/eval-desktop.png
-```
-
 ### STEP 3.5: IF BROWSE TOOL FAILS
 
 If the browse tool is blocked, not found, or errors out:
 - **DO NOT fall back to code review and mark things as PASS**
-- Instead, mark ALL features you cannot visually verify as `"passes": false`
+- Instead, mark ALL features you cannot visually verify as `"code_complete": false`
 - Write in evaluation_report.txt: "BLOCKED: browse tool not working, downgraded all unverified features"
 - This forces the harness to retry with a fresh session
 
@@ -108,29 +85,29 @@ If the browse tool is blocked, not found, or errors out:
 
 The coding agent tends to cut these corners. Check EVERY passing feature for:
 
-- [ ] **Alignment**: Are emoji button, input, and send button vertically aligned at bottom?
+- [ ] **Design tokens**: Are colors/fonts using CSS variables from tokens.css? Any hardcoded `#xxx` or `14px`?
 - [ ] **Overflow**: Can any element scroll off screen horizontally?
-- [ ] **Responsive**: Does mobile layout work? No horizontal scroll?
+- [ ] **Responsive**: Does mobile layout work? No horizontal scroll? Split-pane collapsed to full-screen?
 - [ ] **Connected features**: Is the feature actually wired up? Check the CALLING code, not just the component:
-  - e.g., ChatInput has `onFileUpload` prop, but does page.tsx PASS it? If not → FAIL
-  - e.g., ChatSidebar exists, but is `showSidebar` defaulting to true? If false with no toggle → FAIL
-- [ ] **Empty states**: What happens with no messages? With very long messages?
-- [ ] **Error states**: What if the agent is offline?
+  - e.g., FilePreview component exists, but does FilesTab render it? If not → FAIL
+  - e.g., Breadcrumb shows path, but does clicking a segment actually navigate? If not → FAIL
+- [ ] **Empty states**: What happens with an empty directory? With no files matching search?
+- [ ] **Error states**: What if the agent is offline? What if files.list RPC fails?
+- [ ] **Loading states**: Is there a skeleton/spinner while data loads?
 
 ### STEP 4.5: WIRING VERIFICATION (CRITICAL)
 
 For each UI feature marked as passing, verify the FULL chain:
 ```bash
-# Example: file upload button
-# 1. Component defines the prop
-grep "onFileUpload" src/components/chat/ChatInput.tsx
-# 2. Parent passes the prop  
-grep "onFileUpload" src/app/agent/\[id\]/page.tsx
-# 3. If parent doesn't pass it → FAIL (button won't render)
+# Example: breadcrumb navigation
+# 1. Component renders breadcrumb segments
+grep "breadcrumb\|Breadcrumb" packages/ui/src/components/files-tab.tsx packages/ui/src/components/files/*.tsx 2>/dev/null
+# 2. Click handler navigates to directory
+# 3. If click does nothing → FAIL (renders but doesn't work)
 ```
 
-If step 2 fails (component exists but parent doesn't use it), the feature is NOT passing.
-Mark it `"passes": false` immediately.
+If the component exists but the interaction doesn't work end-to-end, the feature is NOT passing.
+Mark `"code_complete": false` immediately to force the Coder to redo it.
 
 ### STEP 5: WRITE VERDICT
 
@@ -141,11 +118,15 @@ For each feature verified, write one of:
 
 ### STEP 6: UPDATE feature_list.json
 
-If a feature FAILS verification:
-- Change `"passes": true` back to `"passes": false`
-- This forces the coding agent to redo it next session
+For each feature you verified:
+- **PASS**: Set `"eval_pass": true` (keep `"code_complete": true`)
+- **FAIL**: Set `"code_complete": false` (this forces the Coder to redo it). Keep `"eval_pass": false`.
 
-**You can ONLY change `"passes"` from true to false (downgrade). Never upgrade.**
+**You can modify TWO fields:**
+- `"eval_pass"`: false → true (promote)
+- `"code_complete"`: true → false (downgrade, forces Coder redo)
+
+**Never set `"eval_pass": true` on something that doesn't actually work.**
 
 ### STEP 7: WRITE EVALUATION REPORT
 
@@ -158,9 +139,9 @@ FAIL: [count]
 PARTIAL: [count]
 
 Details:
-- P1-001: PASS — markdown bold renders correctly at all viewports
-- P1-003: FAIL — emoji button 4px higher than send button on mobile
-- P1-005: PARTIAL — code block has highlighting but no copy button
+- F1-001: PASS — shared hljs module works, TextMessage still renders code blocks
+- F2-003: FAIL — breadcrumb click does not navigate, only renders static text
+- F3-002: PARTIAL — syntax highlighting works for .ts but not .yaml
 ```
 
 ### STEP 8: COMMIT
@@ -181,4 +162,5 @@ git commit -m "eval: verify [N] features — [X] pass, [Y] fail
 2. **Screenshots or it didn't happen.** No verification without visual evidence.
 3. **Test at all viewports.** Mobile breaks are the most common shortcut.
 4. **Check wiring, not just UI.** A button that renders but does nothing is a FAIL.
-5. **Be specific about failures.** "Doesn't look right" is not useful. "Emoji button is 4px higher than textarea bottom edge on 375px viewport" is.
+5. **Check design tokens.** Hardcoded colors or font sizes are a FAIL. Everything must use CSS variables from tokens.css.
+6. **Be specific about failures.** "Doesn't look right" is not useful. "Breadcrumb text is hardcoded #333 instead of var(--text)" is.

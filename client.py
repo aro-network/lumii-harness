@@ -26,10 +26,11 @@ def create_client(project_dir: Path, model: str) -> ClaudeSDKClient:
             model=model,
             system_prompt=(
                 "You are an expert full-stack developer working on lumii-dashboard, "
-                "a Next.js 16 + React 19 + Tailwind 4 SaaS dashboard for AI coding agents. "
+                "a Next.js + React + Tailwind SaaS dashboard for AI coding agents. "
                 "The design system is Lumii Glass Light (see DESIGN.md). "
-                "Always reference NextChat/Hermes Agent/LibreChat for UI patterns. "
-                "Quality over speed. One feature at a time."
+                "Use design tokens from tokens.css, never hardcode colors or font sizes. "
+                "Quality over speed. One feature at a time. "
+                "Read design_doc.md and CLAUDE.md for project conventions."
             ),
             permission_mode="bypassPermissions",
             max_turns=1000,

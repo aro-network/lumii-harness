@@ -35,7 +35,10 @@ def get_evaluator_prompt() -> str:
 
 def copy_design_doc_to_project(project_dir: Path) -> None:
     """Copy the design document into the project directory for the agent to read."""
-    design_source = Path.home() / ".gstack/projects/lumii-dashboard/ubuntu-main-design-20260414-152500.md"
+    # Find the most recent design doc for this project
+    design_dir = Path.home() / ".gstack/projects/lumii-dashboard"
+    design_files = sorted(design_dir.glob("*-design-*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+    design_source = design_files[0] if design_files else design_dir / "no-design-doc-found.md"
     design_dest = project_dir / "design_doc.md"
     if design_source.exists():
         shutil.copy(design_source, design_dest)
